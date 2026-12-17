@@ -1,20 +1,23 @@
 {
-  "name": "unipus-ai-helper-userscript",
-  "version": "1.0.0-rc.1",
+  "name": "unipus-ai-helper-yanxi-userscript",
+  "version": "1.0.0-yanxi.1",
   "private": true,
   "type": "module",
-  "description": "UnipusAI-Helper Tampermonkey & ScriptCat Userscript (Shadow DOM floating workbench)",
+  "description": "非官方 U 校园言溪学习辅助版 Userscript：任务管理、学习时长规划与答案核对",
+  "license": "AGPL-3.0-or-later",
+  "packageManager": "pnpm@11.25.0",
   "scripts": {
     "build": "node scripts/build.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "check": "npm run typecheck && npm run build && npm run test"
+    "check": "pnpm run typecheck && pnpm run build && pnpm run test"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
     "esbuild": "^0.24.2",
     "jsdom": "^25.0.1",
+    "rolldown": "^1.5.0",
     "typescript": "^5.7.2",
-    "vitest": "^2.1.8"
+    "vitest": "^5.1.2"
   }
 }

@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..', '..');
-const REPO_URL = 'https://github.com/YSJohnson/UnipusAI-Helper';
+const REPO_URL = 'https://github.com/D89-sek/UnipusAI-Helper-Yanxi';
 
 function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

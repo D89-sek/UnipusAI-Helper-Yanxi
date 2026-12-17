@@ -1097,7 +1097,7 @@ describe('WorkbenchUI', () => {
     expect(link.tagName).toBe('A');
     expect(link.parentElement).toBe(brand);
     expect(link.getAttribute('href')).toBe(
-      'https://github.com/YSJohnson/UnipusAI-Helper',
+      'https://github.com/D89-sek/UnipusAI-Helper-Yanxi',
     );
     expect(link.target).toBe('_blank');
     expect(link.rel).toBe('noopener noreferrer');

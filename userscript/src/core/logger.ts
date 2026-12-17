@@ -29,6 +29,7 @@ export function logLevel(message: string): LogLevel {
 
 const SEPARATOR_RE = /^[\s=*\-–—_]+$/;
 export const CONFIG_SECRET_KEYS = [
+  'yanxi_token',
   'api_key',
   'token_full',
   'answer_api_secret',

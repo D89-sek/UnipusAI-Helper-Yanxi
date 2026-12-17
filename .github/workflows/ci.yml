@@ -93,17 +93,22 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+
       - name: Set up Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: userscript/package-lock.json
+          cache: pnpm
+          cache-dependency-path: userscript/pnpm-lock.yaml
 
       - name: Install userscript dependencies
         working-directory: userscript
-        run: npm ci
+        run: pnpm install --frozen-lockfile
 
       - name: Run typecheck, unit tests and build
         working-directory: userscript
-        run: npm run check
+        run: pnpm run check

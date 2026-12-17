@@ -12,6 +12,11 @@ import { normalizeSkipRecordMode } from './recordSkip';
 export const CONFIG_STORAGE_KEY = 'unipus.config.v1';
 
 export const DEFAULT_CONFIG: UserConfig = {
+  yanxi_enabled: true,
+  yanxi_token: '',
+  yanxi_timeout: 30,
+  yanxi_cache: true,
+  yanxi_images: false,
   api_key: '',
   base_url: '',
   model: '',
@@ -107,10 +112,21 @@ export function validateConfig(raw: unknown): UserConfig {
   const maxTokensRaw = asNumber(data.max_tokens, DEFAULT_CONFIG.max_tokens);
   const maxTokens = maxTokensRaw > 0 ? Math.trunc(maxTokensRaw) : DEFAULT_CONFIG.max_tokens;
 
+  const yanxiTimeoutRaw = asNumber(data.yanxi_timeout, DEFAULT_CONFIG.yanxi_timeout);
+  const yanxiTimeout = Math.min(120, Math.max(5, yanxiTimeoutRaw || DEFAULT_CONFIG.yanxi_timeout));
+
   const playbackRaw = asNumber(data.video_playback_rate, DEFAULT_CONFIG.video_playback_rate);
   const playbackRate = Math.min(4, Math.max(0.25, playbackRaw > 0 ? playbackRaw : DEFAULT_CONFIG.video_playback_rate));
 
   return {
+    yanxi_enabled: truthy(
+      data.yanxi_enabled ?? DEFAULT_CONFIG.yanxi_enabled,
+      DEFAULT_CONFIG.yanxi_enabled,
+    ),
+    yanxi_token: asString(data.yanxi_token, DEFAULT_CONFIG.yanxi_token),
+    yanxi_timeout: yanxiTimeout,
+    yanxi_cache: truthy(data.yanxi_cache ?? DEFAULT_CONFIG.yanxi_cache, DEFAULT_CONFIG.yanxi_cache),
+    yanxi_images: truthy(data.yanxi_images ?? DEFAULT_CONFIG.yanxi_images, DEFAULT_CONFIG.yanxi_images),
     api_key: asString(data.api_key, DEFAULT_CONFIG.api_key),
     base_url: asString(data.base_url, DEFAULT_CONFIG.base_url),
     model: asString(data.model, DEFAULT_CONFIG.model),

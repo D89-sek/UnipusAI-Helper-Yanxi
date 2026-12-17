@@ -1,11 +1,13 @@
 # UnipusAI-Helper · 油猴 / 脚本猫版（Userscript）
 
-把桌面版的核心能力搬进浏览器：**无需 Python、无需 Selenium、无需驱动与本机端口**，安装一个
-`.user.js` 即可在 U 校园 AI 版网页里使用磨砂悬浮工作台完成扫描、批量处理与控分。
+> [!IMPORTANT]
+> 本文件对应 **非官方言溪学习辅助改版**。项目用于任务管理、学习时长规划、答案核对与复习，**不是刷题或考试作弊工具**。上游作者为 YSJohnson，本 Fork 由 D89-sek 维护；详见仓库根目录 `NOTICE.md` 与 `LICENSE`。
 
-- 当前版本：`v1.0.0-rc.1`（[更新日志](../CHANGELOG.md)）
+把辅助能力放进浏览器：**无需 Python、无需 Selenium、无需驱动与本机端口**。安装一个 `.user.js` 后，可在 U 校园页面中使用悬浮工作台查看课程任务、规划学习时间、核对答案和复习。
+
+- 当前版本：`v1.0.0-yanxi.1`（[更新日志](../CHANGELOG.md)）
 - 成品文件：`dist/unipus-ai-helper.user.js`（构建产物，直接安装这个文件）
-- 源码目录：`userscript/`（TypeScript + esbuild + vitest）
+- 源码目录：`userscript/`（TypeScript + Rolldown + Vitest）
 
 ---
 

@@ -22,6 +22,11 @@ import {
   OfficialAnswerProvider,
 } from '../api/answerApi';
 import { OpenAICompatibleClient, PromptBuilder, VocabularyStore } from '../api/aiClient';
+import {
+  YanxiQuestionBank,
+  isYanxiConfigured,
+  shouldUseYanxiQuestion,
+} from '../api/yanxiBank';
 import { AudioTranscriber, SpeechSynthesizer } from '../api/speechApi';
 import { effectiveScoreThreshold, parseTargetAccuracy, AccuracyController } from '../core/accuracyControl';
 import {
@@ -156,6 +161,8 @@ export interface TaskOrchestratorOptions {
   logger?: Logger;
   log?: (message: string, level?: 'info' | 'warning' | 'error' | 'success' | 'debug') => void;
   aiClient?: AiClientLike | null;
+  /** 言溪题库客户端；配置 token 后优先用于官方答案之外的所有搜题。 */
+  yanxiClient?: YanxiQuestionBank | null;
   vocabStore?: VocabularyStore | null;
   transcriber?: TranscriberLike | null;
   synthesizer?: SynthesizerLike | null;
@@ -586,6 +593,7 @@ export class TaskOrchestrator {
   readonly config: UserConfig;
   readonly logger: Logger;
   readonly aiClient: AiClientLike | null;
+  readonly yanxiClient: YanxiQuestionBank | null;
   readonly vocabStore: VocabularyStore;
   readonly transcriber: TranscriberLike | null;
   readonly synthesizer: SynthesizerLike | null;
@@ -631,6 +639,15 @@ export class TaskOrchestrator {
     this._fetchText = options.fetchText;
     this._logHook = options.log;
     this.logger = options.logger ?? new Logger({ config: this.config });
+    this.yanxiClient =
+      options.yanxiClient !== undefined
+        ? options.yanxiClient
+        : isYanxiConfigured(this.config)
+          ? new YanxiQuestionBank({
+              config: this.config,
+              log: (message: string) => this._log(message),
+            })
+          : null;
     this.aiClient =
       options.aiClient !== undefined
         ? options.aiClient
@@ -845,7 +862,7 @@ export class TaskOrchestrator {
     const contextKey = this._documentHref(doc);
     if (contextKey && contextKey !== this._aiContextKey) {
       this._aiContextKey = contextKey;
-      this.aiClient?.forceReset?.(contextKey);
+      this._contextClient()?.forceReset?.(contextKey);
     }
 
     for (let page = 0; page < maxPages; page += 1) {
@@ -1305,7 +1322,7 @@ export class TaskOrchestrator {
         for (const [questionRoot, groupQuestions] of groups) {
           if (this._stop(signal)) return null;
           groupIndex += 1;
-          this.aiClient?.forceReset?.(`${contextKey}#question-group-${groupIndex}`);
+          this._contextClient()?.forceReset?.(`${contextKey}#question-group-${groupIndex}`);
           const audioRoot = questionRoot.querySelector('audio[src], audio source[src]')
             ? questionRoot
             : null;
@@ -1318,7 +1335,7 @@ export class TaskOrchestrator {
               doc,
               win,
               audioRoot: audioRoot ?? undefined,
-              aiClient: this.aiClient as never,
+              aiClient: this._contextClient() as never,
               transcriber: this.transcriber as never,
               skipTranscription:
                 !audioRoot ||
@@ -1366,8 +1383,8 @@ export class TaskOrchestrator {
       if (!answers.length && !needsAiQuestions.length) {
         answers = textQuestionsToAnswer.map(() => '');
       } else if (!answers.length) {
-        if (!this._aiEnabled() && needsAiQuestions.length) {
-          this._log('未配置 AI 接口，跳过该任务', 'warning');
+        if (needsAiQuestions.length && !this._canAnswerQuestions(needsAiQuestions)) {
+          this._log('缺少对应的言溪 token 或原 AI 配置，跳过该任务', 'warning');
           return { outcome: 'skipped_no_ai', pages, question_types: questionTypes };
         }
         const aiAnswers = await buildAiAnswers();
@@ -1412,8 +1429,8 @@ export class TaskOrchestrator {
         official?.markFallback?.();
         answers = [];
         exactOfficialMode = false;
-        if (!this._aiEnabled()) {
-          this._log('官方答案未能完成本页且未配置 AI 接口，跳过该任务', 'warning');
+        if (!this._canAnswerQuestions(needsAiQuestions)) {
+          this._log('官方答案未能完成本页，且言溪/原 AI 配置不足，跳过该任务', 'warning');
           return { outcome: 'skipped_no_ai', pages, question_types: questionTypes };
         }
         const aiAnswers = await buildAiAnswers();
@@ -1867,12 +1884,103 @@ export class TaskOrchestrator {
 
   private _addPageContext(doc: Element | Document): void {
     const passage = extractReadingPassages(doc);
-    if (passage) this.aiClient?.addPassageIfNew?.(passage);
+    if (passage) this._contextClient()?.addPassageIfNew?.(passage);
+  }
+
+  /**
+   * 材料/转写同时写入两个客户端：言溪用于题库型材料补充，
+   * 原 LLM 用于听力、视频、口语和生成型题目，互不替代。
+   */
+  private _contextClient(): {
+    addPassageIfNew?(text: string): boolean;
+    addAudioTranscriptIfNew?(text: string): boolean;
+    addVideoTranscriptIfNew?(text: string): boolean;
+    forceReset?(id?: string): void;
+  } | null {
+    const clients = [
+      this.aiClient,
+      this.yanxiClient?.enabled ? this.yanxiClient : null,
+    ].filter(Boolean) as Array<{
+      addPassageIfNew?(text: string): boolean;
+      addAudioTranscriptIfNew?(text: string): boolean;
+      addVideoTranscriptIfNew?(text: string): boolean;
+      forceReset?(id?: string): void;
+    }>;
+    if (!clients.length) return null;
+    return {
+      addPassageIfNew: (text: string) => {
+        let added = false;
+        for (const client of clients) {
+          if (client.addPassageIfNew?.(text)) added = true;
+        }
+        return added;
+      },
+      addAudioTranscriptIfNew: (text: string) => {
+        let added = false;
+        for (const client of clients) {
+          if (client.addAudioTranscriptIfNew?.(text)) added = true;
+        }
+        return added;
+      },
+      addVideoTranscriptIfNew: (text: string) => {
+        let added = false;
+        for (const client of clients) {
+          if (client.addVideoTranscriptIfNew?.(text)) added = true;
+        }
+        return added;
+      },
+      forceReset: (id = '') => {
+        for (const client of clients) client.forceReset?.(id);
+      },
+    };
   }
 
   private _aiEnabled(): boolean {
     if (this.aiClient) return this.aiClient.enabled !== false;
     return isAiConfigured(this.config);
+  }
+
+  /** 当前题是否应走言溪；言溪未配置时自动回落到原 LLM。 */
+  private _shouldUseYanxi(question: Question): boolean {
+    return Boolean(this.yanxiClient?.enabled && shouldUseYanxiQuestion(question));
+  }
+
+  /** 一组题是否都已具备对应来源：题库题需言溪，其余题需原 LLM。 */
+  private _canAnswerQuestions(questions: readonly Question[]): boolean {
+    if (!this.yanxiClient?.enabled) return this._aiEnabled();
+    const needsLegacy = questions.some((question) => !shouldUseYanxiQuestion(question));
+    return !needsLegacy || this._aiEnabled();
+  }
+
+  /**
+   * 逐题搜索言溪。全部小题都有规范化答案时才返回数组，
+   * 任一题缺失就安全中止，避免半页提交。
+   */
+  private async _questionBankAnswers(
+    questions: readonly Question[],
+    signal?: AbortSignal,
+  ): Promise<string[] | null> {
+    const bank = this.yanxiClient;
+    if (!bank?.enabled) return null;
+    const answers: string[] = [];
+    for (const question of questions) {
+      if (this._stop(signal)) return null;
+      const result = await bank.answerQuestion(question, {
+        includeImages: this.config.yanxi_images === true,
+        signal,
+      });
+      const answer = String(result.normalizedAnswer ?? '').trim();
+      if (!result.ok || !answer) {
+        this._log(
+          `言溪题库未找到第 ${question.number} 题答案：${result.message || '空答案'}`,
+          'warning',
+        );
+        return null;
+      }
+      this._log(`第 ${question.number} 题命中言溪题库`, 'success');
+      answers.push(answer);
+    }
+    return answers;
   }
 
   private async _prepareProvider(
@@ -2015,9 +2123,21 @@ export class TaskOrchestrator {
   /** C-29：本任务已积累的材料/音频转写份数（低分重做时禁用预取材料）。 */
   private _materialCount(retryHint = ''): number {
     if (retryHint) return 0;
-    const passages = this.aiClient?.accumulatedPassages?.size;
-    if (typeof passages === 'number' && Number.isFinite(passages)) return passages;
-    return this.aiClient?.materialMessages?.length ?? 0;
+    const contexts = [
+      this.aiClient as
+        | { accumulatedPassages?: { size: number }; materialMessages?: unknown[] }
+        | null,
+      this.yanxiClient as
+        | { accumulatedPassages?: { size: number }; materialMessages?: unknown[] }
+        | null,
+    ];
+    for (const context of contexts) {
+      const passages = context?.accumulatedPassages?.size;
+      if (typeof passages === 'number' && Number.isFinite(passages)) return passages;
+      const messages = context?.materialMessages?.length ?? 0;
+      if (messages) return messages;
+    }
+    return 0;
   }
 
   private _parseQuestionAnswer(question: Question, answer: string): string {
@@ -2098,7 +2218,7 @@ export class TaskOrchestrator {
       try {
         const text = String((await transcriber.transcribe(url, 'en')) ?? '').trim();
         cache.set(url, text);
-        if (text) this.aiClient?.addAudioTranscriptIfNew?.(text);
+        if (text) this._contextClient()?.addAudioTranscriptIfNew?.(text);
         return text;
       } catch (error) {
         this._log(`单元测试听力转写失败：${String(error)}`, 'warning');
@@ -2156,6 +2276,47 @@ export class TaskOrchestrator {
   }
 
   private async _askV2Questions(
+    questions: readonly Question[],
+    doc: Document,
+    options: SolveV2Options,
+    signal?: AbortSignal,
+  ): Promise<string[] | null> {
+    if (!questions.length) return [];
+    if (this.yanxiClient?.enabled) {
+      const bankQuestions = questions.filter((question) => shouldUseYanxiQuestion(question));
+      const legacyQuestions = questions.filter((question) => !shouldUseYanxiQuestion(question));
+      const combined = new Array<string>(questions.length).fill('');
+      if (bankQuestions.length) {
+        const bankAnswers = await this._questionBankAnswers(bankQuestions, signal);
+        if (!bankAnswers) return null;
+        bankQuestions.forEach((question) => {
+          combined[questions.indexOf(question)] = bankAnswers[bankQuestions.indexOf(question)] ?? '';
+        });
+      }
+      if (legacyQuestions.length) {
+        if (!this._aiEnabled()) {
+          this._log('本页包含听力/视频/口语等非题库题，但未配置原 AI 接口', 'warning');
+          return null;
+        }
+        const legacyAnswers = await this._askV2QuestionsLegacy(
+          legacyQuestions,
+          doc,
+          options,
+          signal,
+        );
+        if (!legacyAnswers) return null;
+        legacyQuestions.forEach((question) => {
+          combined[questions.indexOf(question)] =
+            legacyAnswers[legacyQuestions.indexOf(question)] ?? '';
+        });
+      }
+      return combined;
+    }
+    return this._askV2QuestionsLegacy(questions, doc, options, signal);
+  }
+
+  /** 原 LLM 作答路径：用于口语、听力、视频及生成型题目。 */
+  private async _askV2QuestionsLegacy(
     questions: readonly Question[],
     doc: Document,
     options: SolveV2Options,
@@ -2865,7 +3026,7 @@ export class TaskOrchestrator {
           if (subtitleText.length >= 20) {
             if (subtitleKey) this._transcribedMediaUrls.add(subtitleKey);
             this._log(`   已读取视频内置字幕（${subtitleText.length} 字），跳过在线转写`);
-            this.aiClient?.addVideoTranscriptIfNew?.(subtitleText);
+            this._contextClient()?.addVideoTranscriptIfNew?.(subtitleText);
             continue;
           }
         }
@@ -2891,8 +3052,8 @@ export class TaskOrchestrator {
       }
       this._transcribedMediaUrls.add(cleanUrl);
       const text = String(transcript).trim();
-      if (isVideo) this.aiClient?.addVideoTranscriptIfNew?.(text);
-      else this.aiClient?.addAudioTranscriptIfNew?.(text);
+      if (isVideo) this._contextClient()?.addVideoTranscriptIfNew?.(text);
+      else this._contextClient()?.addAudioTranscriptIfNew?.(text);
     }
     return null;
   }
@@ -3001,7 +3162,7 @@ export class TaskOrchestrator {
     if (scoped === null) return { outcome: 'error', reason: '任务范围越界' };
     groups = scoped;
     const passages = this.v3Parser.collectPassages(groups);
-    for (const passage of passages) this.aiClient?.addPassageIfNew?.(passage);
+    for (const passage of passages) this._contextClient()?.addPassageIfNew?.(passage);
 
     // 作用域内的题组元素：用于只读当前单元任务的得分 / 解析（不读整页 / 其他单元）
     let scopedGroupElements = groups
@@ -3235,7 +3396,7 @@ export class TaskOrchestrator {
             !vocabNoRecord &&
             questions.some((question) => question.needs_speech_script === true);
           if (needsScript && !this._aiEnabled()) {
-            this._log('主观口语题需要 AI 写稿，但未配置 AI 接口，跳过该任务', 'warning');
+            this._log('主观口语题需要 AI 写稿，但未配置原 AI 接口，跳过该任务', 'warning');
             return { outcome: 'skipped_no_ai', groups: groupsProcessed, rejected: sawRejected };
           }
           answers = [];
@@ -3289,11 +3450,11 @@ export class TaskOrchestrator {
             }
           }
         } else if (!answers.length) {
-          if (!this._aiEnabled()) {
-            this._log('未配置 AI 接口，跳过该任务', 'warning');
+          if (!this._canAnswerQuestions(questions)) {
+            this._log('缺少对应的言溪 token 或原 AI 配置，跳过该任务', 'warning');
             return { outcome: 'skipped_no_ai', groups: groupsProcessed, rejected: sawRejected };
           }
-          // C-01：播放并转写题组内音视频，把转写注入 AI 上下文后再提问
+          // C-01：播放并转写题组内音视频；非题库题由原 LLM 结合上下文作答。
           const mediaError = await this._prepareGroupMedia(group.element, {
             scope,
             skipTranscription: options.skipTranscription === true,
@@ -3304,22 +3465,80 @@ export class TaskOrchestrator {
           if (mediaError) {
             return { outcome: 'error', reason: mediaError, rejected: sawRejected };
           }
-          const prompt = this._withRetryHint(
-            this.promptBuilder.buildGroupPrompt(
-              questions,
-              direction,
-              group.type,
-              group.kind,
-              { materialCount: this._materialCount(retryHint) },
-            ),
-            retryHint,
-          );
-          const answer = await this.aiClient?.ask(prompt, {
-            stopRequested: () => this._stop(signal),
-          });
-          if (!answer) return { outcome: 'error', reason: 'AI 未返回答案', rejected: sawRejected };
-          const prepared = preparePublishAnswers(questions, answer);
-          answers = prepared.map(([, value]) => value);
+          if (this.yanxiClient?.enabled) {
+            const bankQuestions = questions.filter((question) =>
+              shouldUseYanxiQuestion(question),
+            );
+            const legacyQuestions = questions.filter(
+              (question) => !shouldUseYanxiQuestion(question),
+            );
+            const combined = new Array<string>(questions.length).fill('');
+            if (bankQuestions.length) {
+              const bankAnswers = await this._questionBankAnswers(bankQuestions, signal);
+              if (!bankAnswers) {
+                return {
+                  outcome: 'skipped_no_answer',
+                  reason: '言溪题库未找到完整答案',
+                  groups: groupsProcessed,
+                  rejected: sawRejected,
+                };
+              }
+              bankQuestions.forEach((question) => {
+                combined[questions.indexOf(question)] =
+                  bankAnswers[bankQuestions.indexOf(question)] ?? '';
+              });
+            }
+            if (legacyQuestions.length) {
+              if (!this._aiEnabled()) {
+                this._log('题组包含口语/听力/听力型题目，但未配置原 AI 接口', 'warning');
+                return {
+                  outcome: 'skipped_no_ai',
+                  groups: groupsProcessed,
+                  rejected: sawRejected,
+                };
+              }
+              const prompt = this._withRetryHint(
+                this.promptBuilder.buildGroupPrompt(
+                  legacyQuestions,
+                  direction,
+                  group.type,
+                  group.kind,
+                  { materialCount: this._materialCount(retryHint) },
+                ),
+                retryHint,
+              );
+              const legacyAnswer = await this.aiClient?.ask(prompt, {
+                stopRequested: () => this._stop(signal),
+              });
+              if (!legacyAnswer) {
+                return { outcome: 'error', reason: '原 AI 未返回答案', rejected: sawRejected };
+              }
+              for (const [question, value] of preparePublishAnswers(
+                legacyQuestions,
+                legacyAnswer,
+              )) {
+                combined[questions.indexOf(question)] = value;
+              }
+            }
+            answers = combined;
+          } else {
+            const prompt = this._withRetryHint(
+              this.promptBuilder.buildGroupPrompt(
+                questions,
+                direction,
+                group.type,
+                group.kind,
+                { materialCount: this._materialCount(retryHint) },
+              ),
+              retryHint,
+            );
+            const answer = await this.aiClient?.ask(prompt, {
+              stopRequested: () => this._stop(signal),
+            });
+            if (!answer) return { outcome: 'error', reason: 'AI 未返回答案', rejected: sawRejected };
+            const prepared = preparePublishAnswers(questions, answer);
+            answers = prepared.map(([, value]) => value);
+          }
         } else if (group.kind !== 'record') {
           // 官方答案命中：只播放题组音视频，跳过转写
           const mediaError = await this._prepareGroupMedia(group.element, {
@@ -4144,9 +4363,9 @@ export class TaskOrchestrator {
       this._log('当前任务包含多个测试，请手动处理', 'warning');
       return false;
     }
-    // AI 不可用：不得点击任何链接。
-    if (!this._aiEnabled()) {
-      this._log('单元测试需要 AI 作答，但未配置 AI 接口，跳过该任务', 'warning');
+    // 言溪或原 AI 至少有一个可用才进入单元测试。
+    if (!this.yanxiClient?.enabled && !this._aiEnabled()) {
+      this._log('单元测试需要作答接口，但言溪与原 AI 均未配置，跳过该任务', 'warning');
       this.lastQuizOutcome = 'skipped_no_ai';
       return false;
     }
@@ -4315,8 +4534,8 @@ export class TaskOrchestrator {
       const questions = quizParser.parseGroup(group);
       if (!questions.length) continue;
       if (processed >= maxGroups) break;
-      this.aiClient?.forceReset?.('单元测试题组');
-      for (const passage of activePassages) this.aiClient?.addPassageIfNew?.(passage);
+      this._contextClient()?.forceReset?.('单元测试题组');
+      for (const passage of activePassages) this._contextClient()?.addPassageIfNew?.(passage);
       const direction = quizParser.groupDirection(group.element);
       if (group.kind === 'dropdown') {
         await this._peekDropdownInto(questions, group.element, quizExecutor);
@@ -4329,18 +4548,65 @@ export class TaskOrchestrator {
         this._log(mediaError, 'error');
         return false;
       }
-      const prompt = this._withRetryHint(
-        this.promptBuilder.buildGroupPrompt(questions, direction, group.type, group.kind, {
-          materialCount: this._materialCount(retryHint),
-        }),
-        retryHint,
-      );
-      const answer = await this.aiClient?.ask(prompt, {
-        stopRequested: () => this._stop(signal),
-      });
-      if (!answer) return false;
-      const prepared = preparePublishAnswers(questions, answer);
-      let answers = prepared.map(([, value]) => value);
+      let answers: string[];
+      if (this.yanxiClient?.enabled) {
+        const bankQuestions = questions.filter((question) => shouldUseYanxiQuestion(question));
+        const legacyQuestions = questions.filter(
+          (question) => !shouldUseYanxiQuestion(question),
+        );
+        const combined = new Array<string>(questions.length).fill('');
+        if (bankQuestions.length) {
+          const bankAnswers = await this._questionBankAnswers(bankQuestions, signal);
+          if (!bankAnswers) {
+            this._log('言溪题库未找到单元测试题组的完整答案，不提交', 'warning');
+            return false;
+          }
+          bankQuestions.forEach((question) => {
+            combined[questions.indexOf(question)] =
+              bankAnswers[bankQuestions.indexOf(question)] ?? '';
+          });
+        }
+        if (legacyQuestions.length) {
+          if (!this._aiEnabled()) {
+            this._log('单元测试包含听力等非题库题，但未配置原 AI 接口', 'warning');
+            return false;
+          }
+          const prompt = this._withRetryHint(
+            this.promptBuilder.buildGroupPrompt(
+              legacyQuestions,
+              direction,
+              group.type,
+              group.kind,
+              { materialCount: this._materialCount(retryHint) },
+            ),
+            retryHint,
+          );
+          const legacyAnswer = await this.aiClient?.ask(prompt, {
+            stopRequested: () => this._stop(signal),
+          });
+          if (!legacyAnswer) return false;
+          for (const [question, value] of preparePublishAnswers(
+            legacyQuestions,
+            legacyAnswer,
+          )) {
+            combined[questions.indexOf(question)] = value;
+          }
+        }
+        answers = combined;
+      } else {
+        const prompt = this._withRetryHint(
+          this.promptBuilder.buildGroupPrompt(questions, direction, group.type, group.kind, {
+            materialCount: this._materialCount(retryHint),
+          }),
+          retryHint,
+        );
+        const answer = await this.aiClient?.ask(prompt, {
+          stopRequested: () => this._stop(signal),
+        });
+        if (!answer) return false;
+        const prepared = preparePublishAnswers(questions, answer);
+        answers = prepared.map(([, value]) => value);
+      }
       if (this.accuracy.enabled) {
         const applied = this.accuracy.applyToItems(
           questions.map((question, index) => [question, answers[index] ?? ''] as const),

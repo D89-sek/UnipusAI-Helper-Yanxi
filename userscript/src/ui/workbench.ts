@@ -100,6 +100,8 @@ export interface WorkbenchRunner {
   setExcludeUngraded(enabled: boolean): RunnerActionResult;
   updateConfig(partial: Partial<UserConfig>): RunnerActionResult;
   testApiConnection(): Promise<ApiTestResult>;
+  /** 独立测试言溪题库 token（真实 runner 提供）。 */
+  testYanxiConnection?(): Promise<ApiTestResult>;
   /** `GET /models` 拉取模型清单（可选：旧版 runner / 假实现可能未提供）。 */
   fetchApiModels?(overrides?: { base_url?: string; api_key?: string }): Promise<FetchModelsResult>;
   clearAnswerCache(): boolean;
@@ -128,7 +130,7 @@ export interface WorkbenchUIOptions {
 export const PANEL_STORAGE_KEY = 'unipus.panel.v1';
 export const PANEL_HOST_ID = 'unipus-ai-helper-host';
 /** 仓库地址（标题旁的 GitHub 图标指向这里）。 */
-export const REPO_URL = 'https://github.com/YSJohnson/UnipusAI-Helper';
+export const REPO_URL = 'https://github.com/D89-sek/UnipusAI-Helper-Yanxi';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 /** GitHub Octocat 官方 mark（16×16 viewBox，`currentColor` 填充）。 */
@@ -316,6 +318,13 @@ function validateFormConfig(config: UserConfig): string {
   ) {
     return '视频倍速必须在 0.25–4 之间';
   }
+  if (
+    !Number.isFinite(config.yanxi_timeout) ||
+    config.yanxi_timeout < 5 ||
+    config.yanxi_timeout > 120
+  ) {
+    return '言溪查询超时必须在 5–120 秒之间';
+  }
   const host = String(config.answer_api_host ?? '').trim();
   if (host) {
     try {
@@ -444,6 +453,7 @@ export class WorkbenchUI {
   private _studySkip: HTMLButtonElement | null = null;
   private _logView: HTMLElement | null = null;
   private _apiStatus: HTMLElement | null = null;
+  private _yanxiStatus: HTMLElement | null = null;
   /** 「拉取模型清单」成功后出现的动态模型下拉框及其整行容器。 */
   private _modelList: HTMLSelectElement | null = null;
   private _modelListRow: HTMLElement | null = null;
@@ -1438,8 +1448,8 @@ export class WorkbenchUI {
     this._formNote.hidden = true;
     scroll.append(this._formError, this._formNote);
 
-    // 大模型 API（白卡 + 内部「更多模型参数」披露行）
-    const cap = this._sectionCap('大模型 API');
+    // 言溪题库凭证与查询设置
+    const cap = this._sectionCap('言溪题库');
     const theme = this._el('label', 'uph-switch', '深色模式');
     const dark = this._el('input');
     dark.type = 'checkbox';
@@ -1449,6 +1459,10 @@ export class WorkbenchUI {
     theme.appendChild(dark);
     cap.appendChild(theme);
     scroll.appendChild(cap);
+    scroll.appendChild(this._buildYanxiGroup());
+
+    // 原 LLM / STT / TTS 配置保留给口语、听力、视频和生成型题目。
+    scroll.appendChild(this._sectionCap('原 AI 配置（口语 / 听力 / 视频等）'));
     scroll.appendChild(this._buildApiGroup());
 
     // 常用作答策略（白卡）
@@ -1484,7 +1498,7 @@ export class WorkbenchUI {
     return panel;
   }
 
-  /** iOS 分组设置里的小节标题（大模型 API / 常用作答策略 / 进阶选项）。 */
+  /** iOS 分组设置里的小节标题（言溪题库 / 常用作答策略 / 进阶选项）。 */
   private _sectionCap(text: string): HTMLElement {
     return this._el('div', 'uph-section-cap', text);
   }
@@ -1613,6 +1627,64 @@ export class WorkbenchUI {
   // Tier 1：常驻展开的核心配置
   // ----------------------------------------------------------------------- //
 
+  private _buildYanxiGroup(): HTMLElement {
+    const group = this._group('yanxi');
+    this._switchRow(
+      group,
+      '启用言溪题库',
+      'yanxi_enabled',
+      '官方答案未命中时查询言溪',
+    );
+    this._secretRow(
+      group,
+      '言溪 Token',
+      'yanxi_token',
+      '登录 tk.enncy.cn → 个人中心 → 更多配置，复制用户凭证；仅保存在本机',
+    );
+
+    const statusRow = this._el('div', 'uph-field');
+    statusRow.appendChild(this._el('label', 'uph-field-label', '接口状态'));
+    const controls = this._el('div', 'uph-field-control');
+    this._yanxiStatus = this._el('span', 'uph-api-status', '未配置言溪 token');
+    this._yanxiStatus.dataset.role = 'yanxi-status';
+    controls.append(
+      this._yanxiStatus,
+      this._button('验证 Token', 'test-yanxi', 'uph-btn is-small'),
+    );
+    statusRow.appendChild(controls);
+    group.appendChild(statusRow);
+
+    const more = this._foldGroup(
+      '查询设置',
+      'api-more',
+      '超时 · 缓存 · 图片题',
+      'uph-sub-collapse',
+    );
+    this._field(
+      more.body,
+      '查询超时（秒）',
+      'yanxi_timeout',
+      this._textInput('yanxi_timeout', 'number'),
+      { hint: '5–120 秒' },
+    );
+    this._switchRow(
+      more.body,
+      '查询缓存',
+      'yanxi_cache',
+      '相同题目不重复消耗次数',
+    );
+    this._switchRow(
+      more.body,
+      '图片题多模态查询',
+      'yanxi_images',
+      '附带题干图片调用言溪 AI 搜题',
+      '需在言溪个人中心开启 AI 搜题并选择多模态模型；图片题可能消耗更多次数',
+    );
+    group.appendChild(more.details);
+    return group;
+  }
+
+  /** 原大模型配置：仅用于口语、听力、视频和生成型题目。 */
   private _buildApiGroup(): HTMLElement {
     const group = this._group('api');
 
@@ -1647,7 +1719,6 @@ export class WorkbenchUI {
       this._textWithPlaceholder('model', '填写模型 ID，或点击「拉取模型清单」选择'),
     );
 
-    // 「拉取模型清单」成功后出现的动态下拉框（默认隐藏，避免误选旧服务商的模型）
     const modelList = this._el('select', 'uph-select');
     modelList.dataset.role = 'model-list';
     modelList.hidden = true;
@@ -2033,6 +2104,7 @@ export class WorkbenchUI {
       this._populateSettings(snapshot.config);
     }
     this._renderApiStatus(snapshot);
+    this._renderYanxiStatus(snapshot);
   }
 
   /**
@@ -2643,6 +2715,20 @@ export class WorkbenchUI {
     if (testBtn) testBtn.disabled = snapshot.apiTesting;
   }
 
+  private _renderYanxiStatus(snapshot: AppSnapshot): void {
+    if (!this._yanxiStatus) return;
+    this._yanxiStatus.textContent = snapshot.yanxiStatus || '未配置言溪 token';
+    this._yanxiStatus.className = 'uph-api-status';
+    if (snapshot.yanxiTesting) this._yanxiStatus.classList.add('is-testing');
+    else if (snapshot.yanxiOk) this._yanxiStatus.classList.add('is-ok');
+    else if (snapshot.yanxiFail) this._yanxiStatus.classList.add('is-fail');
+    const testBtn =
+      this._yanxiStatus.parentElement?.querySelector<HTMLButtonElement>(
+        '[data-action="test-yanxi"]',
+      );
+    if (testBtn) testBtn.disabled = Boolean(snapshot.yanxiTesting);
+  }
+
   // ----------------------------------------------------------------------- //
   // 设置表单
   // ----------------------------------------------------------------------- //
@@ -3194,6 +3280,9 @@ export class WorkbenchUI {
       case 'test-api':
         void this._testApi();
         break;
+      case 'test-yanxi':
+        void this._testYanxi();
+        break;
       case 'fetch-models':
         void this._fetchModels();
         break;
@@ -3360,6 +3449,31 @@ export class WorkbenchUI {
     } finally {
       if (button) button.disabled = false;
       this._renderApiStatus(this._runner.snapshot());
+    }
+  }
+
+  private async _testYanxi(): Promise<void> {
+    if (this._yanxiStatus) {
+      this._yanxiStatus.textContent = '检测中…';
+      this._yanxiStatus.className = 'uph-api-status is-testing';
+    }
+    const button = this._panel?.querySelector<HTMLButtonElement>('[data-action="test-yanxi"]');
+    if (button) button.disabled = true;
+    try {
+      if (!this._runner.testYanxiConnection) {
+        this._toastMessage('当前运行器不支持言溪检测', 'error');
+        return;
+      }
+      const result = await this._runner.testYanxiConnection();
+      this._renderYanxiStatus(this._runner.snapshot());
+      if (result.apiOk) this._toastMessage(result.apiStatus || '言溪接口正常', 'success');
+      else if (result.apiFail) this._toastMessage(result.apiStatus || '言溪接口异常', 'error');
+      else this._toastMessage(result.apiStatus || '未配置言溪 token', 'error');
+    } catch (error) {
+      this._toastMessage(errorText(error), 'error');
+    } finally {
+      if (button) button.disabled = false;
+      this._renderYanxiStatus(this._runner.snapshot());
     }
   }
 

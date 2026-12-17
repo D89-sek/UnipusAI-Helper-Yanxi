@@ -235,6 +235,17 @@ export type SttEngine = 'openai' | 'tencent';
 export type TtsEngine = 'openai' | 'custom' | 'off';
 
 export interface UserConfig {
+  /** 言溪题库模式：作为官方答案未命中时的主作答来源。 */
+  yanxi_enabled: boolean;
+  /** 言溪个人中心的用户凭证；只保存在脚本管理器本地存储。 */
+  yanxi_token: string;
+  yanxi_timeout: number;
+  yanxi_cache: boolean;
+  /** 图片题附带 Base64 图片交给言溪多模态 AI；会消耗更多次数。 */
+  yanxi_images: boolean;
+
+  // 以下为上游 OpenAI 兼容接口字段，仅为旧配置/旧测试兼容保留；
+  // 言溪版运行路径不会根据这些字段自动创建大模型客户端。
   api_key: string;
   base_url: string;
   model: string;

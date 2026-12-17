@@ -1,4 +1,4 @@
-import { build } from 'esbuild';
+import { rolldown } from 'rolldown';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,26 +13,28 @@ const readableOutFile = path.join(distDir, 'unipus-ai-helper.readable.user.js');
 const pkg = JSON.parse(await readFile(path.join(projectRoot, 'package.json'), 'utf8'));
 
 const appVersion = pkg.version;
+const REPO_URL = 'https://github.com/D89-sek/UnipusAI-Helper-Yanxi';
 
 function buildBanner({ includeExternalUpdateUrls }) {
   const updateUrlLines = includeExternalUpdateUrls
     ? [
-        '// @downloadURL  https://github.com/YSJohnson/UnipusAI-Helper/releases/latest/download/unipus-ai-helper.user.js',
-        '// @updateURL    https://github.com/YSJohnson/UnipusAI-Helper/releases/latest/download/unipus-ai-helper.user.js',
+        `// @downloadURL  ${REPO_URL}/releases/latest/download/unipus-ai-helper.user.js`,
+        `// @updateURL    ${REPO_URL}/releases/latest/download/unipus-ai-helper.user.js`,
       ]
     : [];
 
   return (
     [
       '// ==UserScript==',
-      '// @name         UnipusAI-Helper (U校园 AI 版全功能助手)',
-      '// @namespace    https://github.com/YSJohnson/UnipusAI-Helper',
+      '// @name         UnipusAI-Helper 言溪学习辅助版',
+      '// @namespace    https://github.com/D89-sek/UnipusAI-Helper-Yanxi',
       `// @version      ${appVersion}`,
-      '// @description  U 校园 AI 版自动化学习助手：支持双代播放器(course-v2/v3)、官方答案接口、OpenAI 兼容大模型、全题型自动作答、虚拟麦克风口语注入、学习时长模式与悬浮工作台。',
-      '// @author       YSJohnson',
+      '// @description  U 校园学习辅助工具（非官方言溪版）：用于任务管理、学习时长规划、答案核对与复习；口语/听力/视频保留原 LLM、STT、TTS 配置。本项目不是刷题或考试作弊工具。',
+      '// @author       YSJohnson (upstream)',
+      '// @author       D89-sek (Yanxi fork)',
       '// @license      AGPL-3.0-or-later',
-      '// @homepageURL  https://github.com/YSJohnson/UnipusAI-Helper',
-      '// @supportURL   https://github.com/YSJohnson/UnipusAI-Helper/issues',
+      `// @homepageURL  ${REPO_URL}`,
+      `// @supportURL   ${REPO_URL}/issues`,
       ...updateUrlLines,
       '// @match        https://ucloud.unipus.cn/*',
       '// @match        https://ucontent.unipus.cn/*',
@@ -50,6 +52,7 @@ function buildBanner({ includeExternalUpdateUrls }) {
       '// @grant        unsafeWindow',
       '// @connect      unipus.cn',
       '// @connect      ucontent.cdn.unipus.cn',
+      '// @connect      tk.enncy.cn',
       '// @connect      api.deepseek.com',
       '// @connect      api.openai.com',
       '// @connect      openrouter.ai',
@@ -67,27 +70,27 @@ function buildBanner({ includeExternalUpdateUrls }) {
   );
 }
 
+// 正式安装版从本 Fork 的 Release 更新，绝不指向上游仓库，避免被覆盖。
 export const USERSCRIPT_BANNER = buildBanner({ includeExternalUpdateUrls: true });
 export const READABLE_USERSCRIPT_BANNER = buildBanner({ includeExternalUpdateUrls: false });
 
 async function bundleVariant({ targetFile, banner, minify }) {
-  const result = await build({
-    entryPoints: [path.join(projectRoot, 'src', 'index.ts')],
-    bundle: true,
-    format: 'iife',
-    target: ['es2022'],
+  const bundle = await rolldown({
+    input: path.join(projectRoot, 'src', 'index.ts'),
     platform: 'browser',
-    charset: 'utf8',
-    minify,
-    sourcemap: false,
-    write: false,
-    legalComments: 'none',
-    define: {
-      __APP_VERSION__: JSON.stringify(appVersion),
+    transform: {
+      define: {
+        __APP_VERSION__: JSON.stringify(appVersion),
+      },
     },
   });
-
-  const code = result.outputFiles[0].text;
+  const output = await bundle.generate({
+    format: 'iife',
+    minify,
+    sourcemap: false,
+  });
+  await bundle.close();
+  const code = output.output[0].code;
   const finalScript = `${banner}\n${code}`;
   await writeFile(targetFile, finalScript, 'utf8');
   const kb = (Buffer.byteLength(finalScript, 'utf8') / 1024).toFixed(1);

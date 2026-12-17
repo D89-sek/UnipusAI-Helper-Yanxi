@@ -23,6 +23,7 @@ import {
   type ApiTestResult,
   type FetchModelsResult,
 } from '../api/aiClient';
+import { YanxiQuestionBank, isYanxiConfigured } from '../api/yanxiBank';
 import { isAiConfigured, loadConfig, saveConfig, validateConfig } from '../core/config';
 import { gmRequestArrayBuffer } from '../core/gm';
 import { openIdFromToken, readLiveToken } from '../api/token';
@@ -125,6 +126,12 @@ export interface AppSnapshot {
   apiStatus: string;
   apiOk: boolean;
   apiFail: boolean;
+  /** 言溪题库独立状态；旧测试假实现可不提供。 */
+  yanxiConfigured?: boolean;
+  yanxiTesting?: boolean;
+  yanxiStatus?: string;
+  yanxiOk?: boolean;
+  yanxiFail?: boolean;
   activeTaskId: string;
   activeTaskTitle: string;
 }
@@ -145,6 +152,7 @@ export interface RunnerOrchestratorContext {
   signal?: AbortSignal;
   /** 顶层 runner 复用的 AI 客户端（更新配置时即时替换）。 */
   aiClient?: RunnerAiClient | null;
+  yanxiClient?: YanxiQuestionBank | null;
   /** 顶层 runner 复用的官方答案 Provider。 */
   answerProvider?: OfficialAnswerProvider | null;
   /** 顶层 runner 复用的控分控制器。 */
@@ -222,6 +230,7 @@ export interface AppRunnerOptions {
   navigate?: (url: string) => void;
   orchestratorFactory?: OrchestratorFactory;
   aiClient?: RunnerAiClient | null;
+  yanxiClient?: YanxiQuestionBank | null;
   aiClientFactory?: (config: UserConfig, logger: Logger) => RunnerAiClient | null;
   answerCache?: AnswerCache;
   bridgeHost?: FrameBridgeHost | null;
@@ -723,6 +732,7 @@ function defaultOrchestrator(context: RunnerOrchestratorContext): RunnerOrchestr
     win: context.win,
     signal: context.signal,
     aiClient: context.aiClient,
+    yanxiClient: context.yanxiClient,
     answerProvider: context.answerProvider,
     accuracy: context.accuracy,
     vocabStore: context.vocabStore ?? undefined,
@@ -750,6 +760,7 @@ export class AppRunner {
   private readonly _orchestratorFactory: OrchestratorFactory;
   private readonly _aiClientFactory: ((config: UserConfig, logger: Logger) => RunnerAiClient | null) | null;
   private readonly _aiClientOverride: RunnerAiClient | null | undefined;
+  private readonly _yanxiClientOverride: YanxiQuestionBank | null | undefined;
   private readonly _playerReadyDelayMs: number;
   private readonly _heartbeatMs: number;
   private readonly _ownershipTtlMs: number;
@@ -781,6 +792,10 @@ export class AppRunner {
   private _apiStatus: string;
   private _apiOk = false;
   private _apiFail = false;
+  private _yanxiTesting = false;
+  private _yanxiStatus: string;
+  private _yanxiOk = false;
+  private _yanxiFail = false;
   private _status: RunnerStatus = '就绪';
   private _operation: WorkbenchOperation = null;
   private _error = '';
@@ -814,6 +829,7 @@ export class AppRunner {
   private _pageReadyBusy = false;
 
   private _aiClient: RunnerAiClient | null;
+  private _yanxiClient: YanxiQuestionBank | null;
   private _answerCache: AnswerCache;
   private _answerProvider: OfficialAnswerProvider;
   private _accuracy: AccuracyController;
@@ -843,6 +859,7 @@ export class AppRunner {
     this._orchestratorFactory = options.orchestratorFactory ?? defaultOrchestrator;
     this._aiClientFactory = options.aiClientFactory ?? null;
     this._aiClientOverride = options.aiClient;
+    this._yanxiClientOverride = options.yanxiClient;
     this._playerReadyDelayMs = Math.max(0, Math.trunc(options.playerReadyDelayMs ?? DEFAULT_READY_DELAY_MS));
     this._heartbeatMs = Math.max(0, Math.trunc(options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS));
     this._ownershipTtlMs = Math.max(1000, Math.trunc(options.ownershipTtlMs ?? DEFAULT_OWNERSHIP_TTL_MS));
@@ -931,8 +948,18 @@ export class AppRunner {
       this._aiClientOverride !== undefined
         ? this._aiClientOverride
         : this._createAiClient(this._config);
+    this._yanxiClient =
+      this._yanxiClientOverride !== undefined
+        ? this._yanxiClientOverride
+        : isYanxiConfigured(this._config)
+          ? new YanxiQuestionBank({
+              config: this._config,
+              log: (message) => this._logger.log(message),
+            })
+          : null;
     this._apiStatus =
       this._aiClient && isAiConfigured(this._config) ? '未检测' : '未配置 API';
+    this._yanxiStatus = this._yanxiClient?.enabled ? '未检测' : '未配置言溪 token';
 
     this._pageKind = classifyPage(currentHref(this._win), this._doc);
     // v3 外壳及 v2 单元测试弹窗页尽早建立 message 监听，避免 iframe 启动日志或桥接丢失
@@ -1166,6 +1193,11 @@ export class AppRunner {
       apiStatus: this._apiStatus,
       apiOk: this._apiOk,
       apiFail: this._apiFail,
+      yanxiConfigured: Boolean(this._yanxiClient?.enabled),
+      yanxiTesting: this._yanxiTesting,
+      yanxiStatus: this._yanxiStatus,
+      yanxiOk: this._yanxiOk,
+      yanxiFail: this._yanxiFail,
       activeTaskId: state.activeTaskId,
       activeTaskTitle: activeTask ? String(activeTask.l1_title || activeTask.display || '') : '',
     };
@@ -2862,6 +2894,15 @@ export class AppRunner {
       this._aiClientOverride !== undefined
         ? this._aiClientOverride
         : this._createAiClient(next);
+    this._yanxiClient =
+      this._yanxiClientOverride !== undefined
+        ? this._yanxiClientOverride
+        : isYanxiConfigured(next)
+          ? new YanxiQuestionBank({
+              config: next,
+              log: (message) => this._logger.log(message),
+            })
+          : null;
     if (cacheToggled) {
       this._answerCache = new AnswerCache({ enabled: next.answer_api_cache });
     }
@@ -2885,6 +2926,15 @@ export class AppRunner {
       this._apiStatus = '未检测';
       this._apiOk = false;
       this._apiFail = false;
+    }
+    if (!this._yanxiClient?.enabled) {
+      this._yanxiStatus = '未配置言溪 token';
+      this._yanxiOk = false;
+      this._yanxiFail = false;
+    } else if (this._yanxiStatus === '未配置言溪 token') {
+      this._yanxiStatus = '未检测';
+      this._yanxiOk = false;
+      this._yanxiFail = false;
     }
     this._logger.success('配置已保存并即时生效');
     this.notify();
@@ -2940,6 +2990,64 @@ export class AppRunner {
       };
     } finally {
       this._apiTesting = false;
+      this.notify();
+    }
+  }
+
+  /** 独立检测言溪 `/info`，不影响原 LLM / STT / TTS 的状态。 */
+  async testYanxiConnection(): Promise<ApiTestResult> {
+    if (this._yanxiTesting) {
+      return {
+        ok: false,
+        apiOk: this._yanxiOk,
+        apiFail: this._yanxiFail,
+        apiStatus: '检测中…',
+        error: '正在检测言溪接口，请稍候',
+      };
+    }
+    const bank = this._yanxiClient;
+    if (!bank?.enabled) {
+      this._yanxiStatus = '未配置言溪 token';
+      this._yanxiOk = false;
+      this._yanxiFail = false;
+      this._logger.info('言溪接口检测：未配置 token，跳过检测');
+      this.notify();
+      return {
+        ok: true,
+        apiOk: false,
+        apiFail: false,
+        apiStatus: this._yanxiStatus,
+      };
+    }
+    this._yanxiTesting = true;
+    this._yanxiStatus = '检测中…';
+    this._yanxiOk = false;
+    this._yanxiFail = false;
+    this.notify();
+    try {
+      const result = await bank.testConnection(15);
+      this._yanxiStatus = result.apiStatus;
+      this._yanxiOk = result.apiOk;
+      this._yanxiFail = result.apiFail;
+      this._logger.log(
+        `言溪接口检测：${result.apiStatus}`,
+        result.apiOk ? 'success' : result.apiFail ? 'warning' : 'info',
+      );
+      return result;
+    } catch (error) {
+      this._yanxiStatus = `言溪接口连不上 · ${error instanceof Error ? error.name : 'Error'}`;
+      this._yanxiOk = false;
+      this._yanxiFail = true;
+      this._logger.error('言溪接口检测异常', error);
+      return {
+        ok: false,
+        apiOk: false,
+        apiFail: true,
+        apiStatus: this._yanxiStatus,
+        error: errorMessage(error),
+      };
+    } finally {
+      this._yanxiTesting = false;
       this.notify();
     }
   }
@@ -3685,6 +3793,7 @@ export class AppRunner {
       win,
       signal,
       aiClient: this._aiClient,
+      yanxiClient: this._yanxiClient,
       answerProvider: this._answerProvider,
       accuracy: this._accuracy,
       vocabStore: this._vocabStore,
