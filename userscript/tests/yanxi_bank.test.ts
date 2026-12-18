@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { validateConfig } from '../src/core/config';
 import { extractConfigSecrets } from '../src/core/logger';
 import {
@@ -11,6 +11,7 @@ import {
   type YanxiTransportRequest,
 } from '../src/api/yanxiBank';
 import type { Question } from '../src/types/models';
+import { TaskOrchestrator } from '../src/solvers/orchestrator';
 
 function question(overrides: Partial<Question>): Question {
   return {
@@ -228,5 +229,112 @@ describe('言溪答案规范化', () => {
         '1. apple\n2. books',
       ),
     ).toBe('1.apple 2.books');
+  });
+});
+
+describe('言溪未命中回退原 LLM', () => {
+  it('题库返回失败后把同一道题并入原 LLM 请求', async () => {
+    const answerQuestion = vi.fn().mockResolvedValue({
+      ok: false,
+      answer: '',
+      normalizedAnswer: '',
+      matchedQuestion: '',
+      ai: false,
+      times: 100,
+      code: 0,
+      message: '请求失败',
+    });
+    const ask = vi.fn().mockResolvedValue('1. B');
+    const orchestrator = new TaskOrchestrator({
+      config: validateConfig({
+        yanxi_enabled: true,
+        yanxi_token: 'yanxi-token',
+        base_url: 'https://api.test/v1',
+        api_key: 'llm-key',
+        model: 'llm-model',
+      }),
+      yanxiClient: {
+        enabled: true,
+        answerQuestion,
+      } as never,
+      aiClient: {
+        enabled: true,
+        ask,
+      } as never,
+    });
+    const q = question({
+      text: 'Choose the best answer.',
+      options: [
+        { letter: 'A', text: 'Alpha' },
+        { letter: 'B', text: 'Beta' },
+      ],
+    });
+    const method = orchestrator as unknown as {
+      _askV2Questions(
+        questions: readonly Question[],
+        doc: Document,
+        options: Record<string, unknown>,
+        signal?: AbortSignal,
+      ): Promise<string[] | null>;
+    };
+
+    const answers = await method._askV2Questions([q], document, {});
+
+    expect(answerQuestion).toHaveBeenCalledTimes(1);
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(String(ask.mock.calls[0]?.[0] ?? '')).toContain('Choose the best answer.');
+    expect(answers).toEqual(['B']);
+  });
+
+  it('题库命中时不再调用原 LLM', async () => {
+    const answerQuestion = vi.fn().mockResolvedValue({
+      ok: true,
+      answer: 'A',
+      normalizedAnswer: 'A',
+      matchedQuestion: 'Choose the best answer.',
+      ai: false,
+      times: 99,
+      code: 1,
+      message: '请求成功',
+    });
+    const ask = vi.fn().mockResolvedValue('1. B');
+    const orchestrator = new TaskOrchestrator({
+      config: validateConfig({
+        yanxi_enabled: true,
+        yanxi_token: 'yanxi-token',
+        base_url: 'https://api.test/v1',
+        api_key: 'llm-key',
+        model: 'llm-model',
+      }),
+      yanxiClient: {
+        enabled: true,
+        answerQuestion,
+      } as never,
+      aiClient: {
+        enabled: true,
+        ask,
+      } as never,
+    });
+    const q = question({
+      text: 'Choose the best answer.',
+      options: [
+        { letter: 'A', text: 'Alpha' },
+        { letter: 'B', text: 'Beta' },
+      ],
+    });
+    const method = orchestrator as unknown as {
+      _askV2Questions(
+        questions: readonly Question[],
+        doc: Document,
+        options: Record<string, unknown>,
+        signal?: AbortSignal,
+      ): Promise<string[] | null>;
+    };
+
+    const answers = await method._askV2Questions([q], document, {});
+
+    expect(answerQuestion).toHaveBeenCalledTimes(1);
+    expect(ask).not.toHaveBeenCalled();
+    expect(answers).toEqual(['A']);
   });
 });

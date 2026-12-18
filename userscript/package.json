@@ -1,6 +1,6 @@
 {
   "name": "unipus-ai-helper-yanxi-userscript",
-  "version": "1.0.0-yanxi.1",
+  "version": "1.0.0-yanxi.2",
   "private": true,
   "type": "module",
   "description": "非官方 U 校园言溪学习辅助版 Userscript：任务管理、学习时长规划与答案核对",

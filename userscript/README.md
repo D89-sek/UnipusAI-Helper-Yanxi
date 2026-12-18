@@ -5,7 +5,7 @@
 
 把辅助能力放进浏览器：**无需 Python、无需 Selenium、无需驱动与本机端口**。安装一个 `.user.js` 后，可在 U 校园页面中使用悬浮工作台查看课程任务、规划学习时间、核对答案和复习。
 
-- 当前版本：`v1.0.0-yanxi.1`（[更新日志](../CHANGELOG.md)）
+- 当前版本：`v1.0.0-yanxi.2`（[更新日志](../CHANGELOG.md)）
 - 成品文件：`dist/unipus-ai-helper.user.js`（构建产物，直接安装这个文件）
 - 源码目录：`userscript/`（TypeScript + Rolldown + Vitest）
 
@@ -62,7 +62,9 @@ Chrome / Edge 需先在扩展详情页打开「允许访问文件 URL」，然�
 - **双代播放器适配**：兼容旧版 `course-v2`（`ucontent.unipus.cn`）与新版 ipublish
   `course-v3`（`ipub.unipus.cn` 子框架，父页面通过 `postMessage` 桥接）。
 - **官方答案接口优先**：客观题优先拉取平台官方答案，命中即跳过原文读取、音频转写与 AI 调用；
-  未命中的题目自动回落到大模型。
+  未命中后，题库型题先查言溪，言溪未找到或返回业务失败时再把同一题并入原 LLM 兜底。
+- **言溪题库混合路由**：普通单选、多选、判断、填空等题库型题使用言溪 `/query`；
+  口语、朗读、录音、听力、视频和生成型文字题继续使用原 LLM / STT / TTS 配置。
 - **OpenAI 兼容大模型**：任意 OpenAI 兼容接口（自建网关、公益站、官方 API 均可），
   设置页内置「测试接口」一键连通性检测。
 - **虚拟麦克风注入**：把题目原声或 TTS 合成音频写入 `MediaStream`，直接喂给网页录音器，

@@ -29,7 +29,7 @@ function buildBanner({ includeExternalUpdateUrls }) {
       '// @name         UnipusAI-Helper 言溪学习辅助版',
       '// @namespace    https://github.com/D89-sek/UnipusAI-Helper-Yanxi',
       `// @version      ${appVersion}`,
-      '// @description  U 校园学习辅助工具（非官方言溪版）：用于任务管理、学习时长规划、答案核对与复习；口语/听力/视频保留原 LLM、STT、TTS 配置。本项目不是刷题或考试作弊工具。',
+      '// @description  U 校园学习辅助工具（非官方言溪版）：用于任务管理、学习时长规划、答案核对与复习；题库型题言溪未命中时将同一题并入原 LLM 兜底，口语/听力/视频保留原 STT、TTS 与 LLM 配置。本项目不是刷题或考试作弊工具。',
       '// @author       YSJohnson (upstream)',
       '// @author       D89-sek (Yanxi fork)',
       '// @license      AGPL-3.0-or-later',
