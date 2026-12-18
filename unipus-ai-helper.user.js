@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         UnipusAI-Helper 言溪学习辅助版
 // @namespace    https://github.com/D89-sek/UnipusAI-Helper-Yanxi
-// @version      1.0.0-yanxi.1
-// @description  U 校园学习辅助工具（非官方言溪版）：用于任务管理、学习时长规划、答案核对与复习；口语/听力/视频保留原 LLM、STT、TTS 配置。本项目不是刷题或考试作弊工具。
+// @version      1.0.0-yanxi.2
+// @description  U 校园学习辅助工具（非官方言溪版）：用于任务管理、学习时长规划、答案核对与复习；题库型题言溪未命中时将同一题并入原 LLM 兜底，口语/听力/视频保留原 STT、TTS 与 LLM 配置。本项目不是刷题或考试作弊工具。
 // @author       YSJohnson (upstream)
 // @author       D89-sek (Yanxi fork)
 // @license      AGPL-3.0-or-later
@@ -21031,13 +21031,13 @@
 			return !questions.some((question) => !shouldUseYanxiQuestion(question)) || this._aiEnabled();
 		}
 		/**
-		* 逐题搜索言溪。全部小题都有规范化答案时才返回数组，
-		* 任一题缺失就安全中止，避免半页提交。
+		* 逐题搜索言溪，返回命中的题目映射。
+		* 未命中的题不在这里直接终止，而是由调用方并入原 LLM 请求兜底。
 		*/
-		async _questionBankAnswers(questions, signal) {
+		async _questionBankHits(questions, signal) {
 			const bank = this.yanxiClient;
 			if (!bank?.enabled) return null;
-			const answers = [];
+			const hits = /* @__PURE__ */ new Map();
 			for (const question of questions) {
 				if (this._stop(signal)) return null;
 				const result = await bank.answerQuestion(question, {
@@ -21046,13 +21046,14 @@
 				});
 				const answer = String(result.normalizedAnswer ?? "").trim();
 				if (!result.ok || !answer) {
-					this._log(`言溪题库未找到第 ${question.number} 题答案：${result.message || "空答案"}`, "warning");
-					return null;
+					const fallback = this._aiEnabled() ? "，将回落原 LLM" : "";
+					this._log(`言溪题库未找到第 ${question.number} 题答案：${result.message || "空答案"}${fallback}`, "warning");
+					continue;
 				}
 				this._log(`第 ${question.number} 题命中言溪题库`, "success");
-				answers.push(answer);
+				hits.set(question, answer);
 			}
-			return answers;
+			return hits;
 		}
 		async _prepareProvider(doc, url, extraCandidates, openId) {
 			const provider = this.answerProvider;
@@ -21259,20 +21260,17 @@
 			if (!questions.length) return [];
 			if (this.yanxiClient?.enabled) {
 				const bankQuestions = questions.filter((question) => shouldUseYanxiQuestion(question));
-				const legacyQuestions = questions.filter((question) => !shouldUseYanxiQuestion(question));
+				const bankHits = (bankQuestions.length ? await this._questionBankHits(bankQuestions, signal) : /* @__PURE__ */ new Map()) ?? null;
+				if (!bankHits) return null;
+				const legacyQuestions = questions.filter((question) => !bankHits.has(question));
 				const combined = new Array(questions.length).fill("");
-				if (bankQuestions.length) {
-					const bankAnswers = await this._questionBankAnswers(bankQuestions, signal);
-					if (!bankAnswers) return null;
-					bankQuestions.forEach((question) => {
-						combined[questions.indexOf(question)] = bankAnswers[bankQuestions.indexOf(question)] ?? "";
-					});
-				}
+				for (const [question, answer] of bankHits) combined[questions.indexOf(question)] = answer;
 				if (legacyQuestions.length) {
 					if (!this._aiEnabled()) {
-						this._log("本页包含听力/视频/口语等非题库题，但未配置原 AI 接口", "warning");
+						this._log("本页包含言溪未命中题或听力/视频/口语等非题库题，但未配置原 AI 接口", "warning");
 						return null;
 					}
+					if (bankQuestions.length > bankHits.size) this._log(`言溪未命中 ${bankQuestions.length - bankHits.size} 题，已并入原 LLM 作答`, "warning");
 					const legacyAnswers = await this._askV2QuestionsLegacy(legacyQuestions, doc, options, signal);
 					if (!legacyAnswers) return null;
 					legacyQuestions.forEach((question) => {
@@ -22126,29 +22124,25 @@
 						};
 						if (this.yanxiClient?.enabled) {
 							const bankQuestions = questions.filter((question) => shouldUseYanxiQuestion(question));
-							const legacyQuestions = questions.filter((question) => !shouldUseYanxiQuestion(question));
+							const bankHits = bankQuestions.length ? await this._questionBankHits(bankQuestions, signal) : /* @__PURE__ */ new Map();
+							if (!bankHits) return {
+								outcome: "error",
+								reason: "已停止",
+								rejected: sawRejected
+							};
+							const legacyQuestions = questions.filter((question) => !bankHits.has(question));
 							const combined = new Array(questions.length).fill("");
-							if (bankQuestions.length) {
-								const bankAnswers = await this._questionBankAnswers(bankQuestions, signal);
-								if (!bankAnswers) return {
-									outcome: "skipped_no_answer",
-									reason: "言溪题库未找到完整答案",
-									groups: groupsProcessed,
-									rejected: sawRejected
-								};
-								bankQuestions.forEach((question) => {
-									combined[questions.indexOf(question)] = bankAnswers[bankQuestions.indexOf(question)] ?? "";
-								});
-							}
+							for (const [question, answer] of bankHits) combined[questions.indexOf(question)] = answer;
 							if (legacyQuestions.length) {
 								if (!this._aiEnabled()) {
-									this._log("题组包含口语/听力/听力型题目，但未配置原 AI 接口", "warning");
+									this._log("题组包含言溪未命中题或口语/听力/视频题，但未配置原 AI 接口", "warning");
 									return {
 										outcome: "skipped_no_ai",
 										groups: groupsProcessed,
 										rejected: sawRejected
 									};
 								}
+								if (bankQuestions.length > bankHits.size) this._log(`言溪未命中 ${bankQuestions.length - bankHits.size} 题，已并入原 LLM 作答`, "warning");
 								const prompt = this._withRetryHint(this.promptBuilder.buildGroupPrompt(legacyQuestions, direction, group.type, group.kind, { materialCount: this._materialCount(retryHint) }), retryHint);
 								const legacyAnswer = await this.aiClient?.ask(prompt, { stopRequested: () => this._stop(signal) });
 								if (!legacyAnswer) return {
@@ -22947,23 +22941,20 @@
 				let answers;
 				if (this.yanxiClient?.enabled) {
 					const bankQuestions = questions.filter((question) => shouldUseYanxiQuestion(question));
-					const legacyQuestions = questions.filter((question) => !shouldUseYanxiQuestion(question));
-					const combined = new Array(questions.length).fill("");
-					if (bankQuestions.length) {
-						const bankAnswers = await this._questionBankAnswers(bankQuestions, signal);
-						if (!bankAnswers) {
-							this._log("言溪题库未找到单元测试题组的完整答案，不提交", "warning");
-							return false;
-						}
-						bankQuestions.forEach((question) => {
-							combined[questions.indexOf(question)] = bankAnswers[bankQuestions.indexOf(question)] ?? "";
-						});
+					const bankHits = bankQuestions.length ? await this._questionBankHits(bankQuestions, signal) : /* @__PURE__ */ new Map();
+					if (!bankHits) {
+						this._log("言溪查询期间任务已停止，不提交", "warning");
+						return false;
 					}
+					const legacyQuestions = questions.filter((question) => !bankHits.has(question));
+					const combined = new Array(questions.length).fill("");
+					for (const [question, answer] of bankHits) combined[questions.indexOf(question)] = answer;
 					if (legacyQuestions.length) {
 						if (!this._aiEnabled()) {
-							this._log("单元测试包含听力等非题库题，但未配置原 AI 接口", "warning");
+							this._log("单元测试包含言溪未命中题或听力等非题库题，但未配置原 AI 接口", "warning");
 							return false;
 						}
+						if (bankQuestions.length > bankHits.size) this._log(`言溪未命中 ${bankQuestions.length - bankHits.size} 题，已并入原 LLM 作答`, "warning");
 						const prompt = this._withRetryHint(this.promptBuilder.buildGroupPrompt(legacyQuestions, direction, group.type, group.kind, { materialCount: this._materialCount(retryHint) }), retryHint);
 						const legacyAnswer = await this.aiClient?.ask(prompt, { stopRequested: () => this._stop(signal) });
 						if (!legacyAnswer) return false;
@@ -24008,7 +23999,7 @@
 	}
 	function defaultVersion() {
 		try {
-			return "1.0.0-yanxi.1";
+			return "1.0.0-yanxi.2";
 		} catch {
 			return "1.0.0-rc.1";
 		}
@@ -32495,7 +32486,7 @@
 	*/
 	const VERSION = (() => {
 		try {
-			return "1.0.0-yanxi.1";
+			return "1.0.0-yanxi.2";
 		} catch {
 			return "1.0.0-rc.1";
 		}
